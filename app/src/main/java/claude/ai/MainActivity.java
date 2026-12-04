@@ -2,26 +2,39 @@ package claude.ai;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.app.DownloadManager;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
+import android.util.Base64;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.URLUtil;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
 
-import java.lang.reflect.Method;
+import org.json.JSONObject;
+
+import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -32,7 +45,36 @@ public class MainActivity extends Activity {
     private static final int WEBVIEW_ID = 0x22b8;          // 8888
     private static final int CUSTOM_VIEW_ID = 0x270f;      // 9999
     private static final int FULLSCREEN_UI_FLAGS = 0x1706;
-    private static final float PULL_REFRESH_THRESHOLD = 220.0f;
+    private static final float PULL_REFRESH_THRESHOLD_DP = 140.0f;
+    private static final int DARK_BACKGROUND = 0xFF121212;
+    private static final String BRIDGE_NAME = "AndroidShell";
+
+    // Dipasang sekali per halaman: melaporkan warna latar halaman (untuk status bar)
+    // dan apakah sentuhan dimulai pada konten yang sudah berada di paling atas.
+    private static final String PAGE_SCRIPT = "(function(){"
+            + "if(window.__shellInstalled||!window.AndroidShell)return;window.__shellInstalled=true;"
+            + "var c=document.createElement('canvas');c.width=c.height=1;"
+            + "var x=c.getContext('2d',{willReadFrequently:true}),last='',timer;"
+            + "function report(){var els=[document.body,document.documentElement];"
+            + "for(var i=0;i<els.length;i++){if(!els[i])continue;"
+            + "x.clearRect(0,0,1,1);x.fillStyle='rgba(0,0,0,0)';"
+            + "x.fillStyle=getComputedStyle(els[i]).backgroundColor;x.fillRect(0,0,1,1);"
+            + "var d=x.getImageData(0,0,1,1).data;if(d[3]<250)continue;"
+            + "var k=d[0]+','+d[1]+','+d[2];"
+            + "if(k!==last){last=k;AndroidShell.setBarColor(d[0],d[1],d[2]);}return;}}"
+            + "function schedule(){clearTimeout(timer);timer=setTimeout(report,250);}"
+            + "var o=new MutationObserver(schedule),f={attributes:true,attributeFilter:['class','style','data-theme','data-mode']};"
+            + "o.observe(document.documentElement,f);if(document.body)o.observe(document.body,f);"
+            + "matchMedia('(prefers-color-scheme: dark)').addEventListener('change',schedule);"
+            + "document.addEventListener('touchstart',function(e){var n=e.target,top=true;"
+            + "while(n&&n.nodeType===1){if(n.scrollTop>0){top=false;break;}n=n.parentElement;}"
+            + "AndroidShell.setAtTop(top);},{capture:true,passive:true});"
+            + "document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[download]');"
+            + "if(a)window.__shellName=a.download;},true);"
+            + "var click=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){"
+            + "if(this.download)window.__shellName=this.download;return click.apply(this,arguments);};"
+            + "report();schedule();"
+            + "})()";
 
     // Domain yang diizinkan tetap berjalan di dalam WebView (termasuk alur login OAuth umum)
     private static final Set<String> ALLOWED_AUTH_HOSTS = new HashSet<>(Arrays.asList(
@@ -46,18 +88,81 @@ public class MainActivity extends Activity {
     private MainBinding binding;
     private Dialog popupDialog;
     private WebView mainWebView;
+    private volatile boolean touchStartedAtTop;
+    private static final int REQUEST_SAVE_FILE = 1001;
+    private byte[] pendingFile;
+    private int currentBarColor;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         binding = MainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
-        initialize(savedInstanceState);
-        initializeLogic();
+        applySystemBarColor(isSystemDarkMode() ? DARK_BACKGROUND : Color.WHITE);
+        initializeLogic(savedInstanceState);
     }
 
-    private void initialize(Bundle savedInstanceState) {
-        // Tempat inisialisasi tambahan jika diperlukan
+    private boolean isSystemDarkMode() {
+        int night = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return night == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    // Menyamakan warna status bar & navigation bar, termasuk warna ikonnya
+    @SuppressWarnings("deprecation")
+    private void applySystemBarColor(int color) {
+        currentBarColor = color;
+        Window window = getWindow();
+        boolean light = (Color.red(color) * 299 + Color.green(color) * 587
+                + Color.blue(color) * 114) / 1000 > 150;
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+
+        View decor = window.getDecorView();
+        int flags = decor.getSystemUiVisibility();
+        flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+
+        // Ikon gelap baru didukung sejak API 23 (status bar) dan API 26 (navigation bar)
+        if (Build.VERSION.SDK_INT >= 23) {
+            window.setStatusBarColor(color);
+            if (light) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        } else {
+            window.setStatusBarColor(light ? Color.BLACK : color);
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            window.setNavigationBarColor(color);
+            if (light) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        } else {
+            window.setNavigationBarColor(light ? Color.BLACK : color);
+        }
+        decor.setSystemUiVisibility(flags);
+    }
+
+    // Hanya mengubah tampilan; sengaja tidak membuka akses ke data perangkat
+    private final class ShellBridge {
+        @JavascriptInterface
+        public void setBarColor(final int r, final int g, final int b) {
+            runOnUiThread(() -> {
+                if (mainWebView == null) return;
+                int color = Color.rgb(r, g, b);
+                mainWebView.setBackgroundColor(color);
+                applySystemBarColor(color);
+            });
+        }
+
+        @JavascriptInterface
+        public void saveFile(final String name, final String mimeType, String base64) {
+            final byte[] data = Base64.decode(base64, Base64.DEFAULT);
+            runOnUiThread(() -> askSaveLocation(name, mimeType, data));
+        }
+
+        @JavascriptInterface
+        public void downloadFailed() {
+            runOnUiThread(() -> showMessage("Gagal mengunduh file"));
+        }
+
+        @JavascriptInterface
+        public void setAtTop(boolean atTop) {
+            touchStartedAtTop = atTop;
+        }
     }
 
     private void configureCookieManager(WebView webView) {
@@ -65,48 +170,6 @@ public class MainActivity extends Activity {
         cookieManager.setAcceptCookie(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             cookieManager.setAcceptThirdPartyCookies(webView, true);
-        }
-    }
-
-    private void applyForceDarkMode(WebView webView) {
-        WebSettings settings = webView.getSettings();
-
-        // Android 13 (API 33)+: Algorithmic Darkening
-        if (Build.VERSION.SDK_INT >= 33) {
-            try {
-                Method setAlgoDarkening = WebSettings.class.getMethod(
-                        "setAlgorithmicDarkeningAllowed", boolean.class);
-                setAlgoDarkening.invoke(settings, true);
-                return;
-            } catch (Exception ignored) {
-            }
-        }
-
-        // Android 10 - 12 (API 29 - 32): FORCE_DARK_ON = 2
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                Method setForceDark = WebSettings.class.getMethod("setForceDark", int.class);
-                setForceDark.invoke(settings, 2);
-            } catch (Exception ignored) {
-            }
-        }
-    }
-
-    private void injectDarkModeCssFallback(WebView webView) {
-        if (webView == null) {
-            return;
-        }
-        String darkCssJs = "(function(){" +
-                "if(document.getElementById('claude-force-dark-style'))return;" +
-                "var s=document.createElement('style');" +
-                "s.id='claude-force-dark-style';" +
-                "s.textContent=':root{color-scheme:dark !important;}';" +
-                "(document.head||document.documentElement).appendChild(s);" +
-                "})();";
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            webView.evaluateJavascript(darkCssJs, null);
-        } else {
-            webView.loadUrl("javascript:" + darkCssJs);
         }
     }
 
@@ -157,16 +220,15 @@ public class MainActivity extends Activity {
         settings.setDisplayZoomControls(false);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
-        applyForceDarkMode(webView);
     }
 
-    private void initializeLogic() {
+    private void initializeLogic(Bundle savedInstanceState) {
         final String host = Uri.parse(TARGET_URL).getHost();
         final ViewGroup decorView = (ViewGroup) getWindow().getDecorView();
 
         mainWebView = new WebView(this);
         mainWebView.setId(WEBVIEW_ID);
-        mainWebView.setBackgroundColor(0xFF121212);
+        mainWebView.setBackgroundColor(isSystemDarkMode() ? DARK_BACKGROUND : Color.WHITE);
 
         ViewGroup targetContainer = binding.getContainer();
         targetContainer.removeAllViews();
@@ -177,6 +239,16 @@ public class MainActivity extends Activity {
 
         configureCookieManager(mainWebView);
         configureWebSettings(mainWebView);
+        mainWebView.addJavascriptInterface(new ShellBridge(), BRIDGE_NAME);
+
+        mainWebView.setDownloadListener((url, userAgent, disposition, mimeType, length) -> {
+            String guessed = URLUtil.guessFileName(url, disposition, mimeType);
+            if (url.startsWith("blob:") || url.startsWith("data:")) {
+                downloadInPage(url, guessed);
+            } else {
+                downloadFromNetwork(url, userAgent, mimeType, guessed);
+            }
+        });
 
         mainWebView.setWebViewClient(new WebViewClient() {
             @Override
@@ -200,8 +272,19 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String finishedUrl) {
                 super.onPageFinished(view, finishedUrl);
-                injectDarkModeCssFallback(view);
-                CookieManager.getInstance().flush();
+                view.evaluateJavascript(PAGE_SCRIPT, null);
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // Tanpa ini aplikasi ikut tertutup saat proses WebView dimatikan sistem
+                if (view.getParent() != null) {
+                    ((ViewGroup) view.getParent()).removeView(view);
+                }
+                view.destroy();
+                mainWebView = null;
+                recreate();
+                return true;
             }
         });
 
@@ -247,7 +330,6 @@ public class MainActivity extends Activity {
                     @Override
                     public void onPageFinished(WebView pView, String finishedUrl) {
                         super.onPageFinished(pView, finishedUrl);
-                        injectDarkModeCssFallback(pView);
                         CookieManager.getInstance().flush();
                     }
                 });
@@ -261,7 +343,8 @@ public class MainActivity extends Activity {
 
                 popupDialog.setOnDismissListener(dialog -> {
                     CookieManager.getInstance().flush();
-                    popupWebView.destroy();
+                    // Ditunda agar WebView tidak dihancurkan di tengah callback-nya sendiri
+                    new Handler(Looper.getMainLooper()).post(popupWebView::destroy);
                 });
 
                 popupDialog.show();
@@ -313,12 +396,15 @@ public class MainActivity extends Activity {
                         callback.onCustomViewHidden();
                     }
                     decorView.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
-                    MainActivity.this.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                    restoreSystemBars();
+                    MainActivity.this.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                 }
             }
         });
 
         final int touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+        final float threshold = PULL_REFRESH_THRESHOLD_DP * getResources().getDisplayMetrics().density;
+        final float[] startX = new float[]{0f};
         final float[] startY = new float[]{-1.0f};
 
         mainWebView.setOnTouchListener(new View.OnTouchListener() {
@@ -332,12 +418,16 @@ public class MainActivity extends Activity {
                     return false;
                 }
 
-                if (action == MotionEvent.ACTION_DOWN && v.getScrollY() == 0) {
-                    startY[0] = event.getY();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    // Direset dulu; halaman akan mengisi ulang lewat ShellBridge.setAtTop
+                    touchStartedAtTop = false;
+                    startX[0] = event.getX();
+                    startY[0] = v.getScrollY() == 0 ? event.getY() : -1.0f;
                 } else if (action == MotionEvent.ACTION_UP) {
-                    if (startY[0] >= 0f && v.getScrollY() == 0) {
+                    if (startY[0] >= 0f && touchStartedAtTop && v.getScrollY() == 0) {
                         float deltaY = event.getY() - startY[0];
-                        if (deltaY > (PULL_REFRESH_THRESHOLD + touchSlop)) {
+                        float deltaX = Math.abs(event.getX() - startX[0]);
+                        if (deltaY > (threshold + touchSlop) && deltaY > deltaX * 2) {
                             mainWebView.reload();
                         }
                     }
@@ -347,7 +437,107 @@ public class MainActivity extends Activity {
             }
         });
 
-        mainWebView.loadUrl(TARGET_URL);
+        if (savedInstanceState == null || mainWebView.restoreState(savedInstanceState) == null) {
+            mainWebView.loadUrl(TARGET_URL);
+        }
+    }
+
+    private void restoreSystemBars() {
+        applySystemBarColor(currentBarColor);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mainWebView != null) {
+            mainWebView.saveState(outState);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mainWebView != null) {
+            mainWebView.onResume();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (mainWebView != null) {
+            mainWebView.onPause();
+        }
+        // Cukup disimpan saat aplikasi ditinggalkan, bukan di setiap halaman selesai dimuat
+        CookieManager.getInstance().flush();
+        super.onPause();
+    }
+
+    // File blob:/data: hanya bisa dibaca dari dalam halaman, lalu dikirim ke aplikasi
+    private void downloadInPage(String url, String fallbackName) {
+        String js = "(function(u,f){var n=window.__shellName||f;window.__shellName=null;"
+                + "fetch(u).then(function(r){return r.blob();}).then(function(b){"
+                + "var r=new FileReader();r.onload=function(){"
+                + "AndroidShell.saveFile(n,b.type||'application/octet-stream',r.result.split(',')[1]||'');};"
+                + "r.onerror=function(){AndroidShell.downloadFailed();};r.readAsDataURL(b);})"
+                + ".catch(function(){AndroidShell.downloadFailed();});})("
+                + JSONObject.quote(url) + "," + JSONObject.quote(fallbackName) + ")";
+        mainWebView.evaluateJavascript(js, null);
+    }
+
+    private void downloadFromNetwork(String url, String userAgent, String mimeType, String name) {
+        try {
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            String cookies = CookieManager.getInstance().getCookie(url);
+            if (cookies != null) request.addRequestHeader("Cookie", cookies);
+            request.addRequestHeader("User-Agent", userAgent);
+            request.setMimeType(mimeType);
+            request.setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            // Android 9 ke bawah butuh izin untuk folder Download publik, jadi pakai folder aplikasi
+            if (Build.VERSION.SDK_INT >= 29) {
+                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            } else {
+                request.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name);
+            }
+            ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(request);
+            showMessage("Mengunduh " + name);
+        } catch (Exception e) {
+            showMessage("Gagal mengunduh file");
+        }
+    }
+
+    private void askSaveLocation(String name, String mimeType, byte[] data) {
+        pendingFile = data;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(mimeType);
+        intent.putExtra(Intent.EXTRA_TITLE, name);
+        try {
+            startActivityForResult(intent, REQUEST_SAVE_FILE);
+        } catch (Exception e) {
+            pendingFile = null;
+            showMessage("Tidak ada aplikasi untuk menyimpan file");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent result) {
+        super.onActivityResult(requestCode, resultCode, result);
+        if (requestCode != REQUEST_SAVE_FILE) return;
+        byte[] data = pendingFile;
+        pendingFile = null;
+        if (resultCode != RESULT_OK || result == null || result.getData() == null || data == null) return;
+        try (OutputStream out = getContentResolver().openOutputStream(result.getData())) {
+            out.write(data);
+        } catch (Exception e) {
+            showMessage("Gagal menyimpan file");
+            return;
+        }
+        showMessage("File tersimpan");
+    }
+
+    private void showMessage(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
     }
 
     private void dismissPopupDialog() {
@@ -376,7 +566,8 @@ public class MainActivity extends Activity {
                 callback.onCustomViewHidden();
             }
             decorView.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            restoreSystemBars();
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
             return;
         }
 
