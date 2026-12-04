@@ -91,6 +91,8 @@ public class MainActivity extends Activity {
     private volatile boolean touchStartedAtTop;
     private static final int REQUEST_SAVE_FILE = 1001;
     private byte[] pendingFile;
+    private static final int REQUEST_PICK_FILE = 1002;
+    private ValueCallback<Uri[]> fileCallback;
     private int currentBarColor;
 
     @Override
@@ -336,6 +338,12 @@ public class MainActivity extends Activity {
 
                 popupWebView.setWebChromeClient(new WebChromeClient() {
                     @Override
+                    public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback,
+                                                     FileChooserParams params) {
+                        return openFileChooser(callback, params);
+                    }
+
+                    @Override
                     public void onCloseWindow(WebView window) {
                         dismissPopupDialog();
                     }
@@ -360,6 +368,12 @@ public class MainActivity extends Activity {
             @Override
             public void onCloseWindow(WebView window) {
                 dismissPopupDialog();
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                return openFileChooser(callback, params);
             }
 
             @Override
@@ -523,6 +537,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent result) {
         super.onActivityResult(requestCode, resultCode, result);
+        if (requestCode == REQUEST_PICK_FILE) {
+            deliverPickedFiles(resultCode, result);
+            return;
+        }
         if (requestCode != REQUEST_SAVE_FILE) return;
         byte[] data = pendingFile;
         pendingFile = null;
@@ -534,6 +552,45 @@ public class MainActivity extends Activity {
             return;
         }
         showMessage("File tersimpan");
+    }
+
+    private boolean openFileChooser(ValueCallback<Uri[]> callback,
+                                    WebChromeClient.FileChooserParams params) {
+        // Callback lama wajib dijawab, kalau tidak tombol unggah berhenti merespons
+        if (fileCallback != null) fileCallback.onReceiveValue(null);
+        fileCallback = callback;
+
+        // Semua tipe ditawarkan karena daftar accept dari web sering berisi ekstensi, bukan MIME
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,
+                params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE);
+        try {
+            startActivityForResult(Intent.createChooser(intent, "Pilih file"), REQUEST_PICK_FILE);
+        } catch (Exception e) {
+            fileCallback = null;
+            showMessage("Tidak ada aplikasi untuk memilih file");
+            return false;
+        }
+        return true;
+    }
+
+    private void deliverPickedFiles(int resultCode, Intent result) {
+        if (fileCallback == null) return;
+        Uri[] uris = null;
+        if (resultCode == RESULT_OK && result != null) {
+            if (result.getClipData() != null) {
+                uris = new Uri[result.getClipData().getItemCount()];
+                for (int i = 0; i < uris.length; i++) {
+                    uris[i] = result.getClipData().getItemAt(i).getUri();
+                }
+            } else if (result.getData() != null) {
+                uris = new Uri[]{result.getData()};
+            }
+        }
+        fileCallback.onReceiveValue(uris);
+        fileCallback = null;
     }
 
     private void showMessage(String text) {
