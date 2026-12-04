@@ -259,15 +259,7 @@ public class MainActivity extends Activity {
                     return false;
                 }
                 // Buka tautan eksternal di luar domain yang diizinkan ke aplikasi/browser luar
-                try {
-                    Uri uri = Uri.parse(targetUrl);
-                    String scheme = uri.getScheme();
-                    if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
-                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-                        startActivity(intent);
-                    }
-                } catch (Exception ignored) {
-                }
+                openExternally(targetUrl);
                 return true;
             }
 
@@ -326,6 +318,9 @@ public class MainActivity extends Activity {
                         if (isAllowedInWebView(popupUrl, host)) {
                             return false;
                         }
+                        // Tautan target="_blank" masuk lewat popup: teruskan ke browser
+                        openExternally(popupUrl);
+                        dismissPopupDialog();
                         return true;
                     }
 
@@ -595,6 +590,21 @@ public class MainActivity extends Activity {
 
     private void showMessage(String text) {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+
+    private void openExternally(String url) {
+        if (url == null) return;
+        Uri uri = Uri.parse(url);
+        String scheme = uri.getScheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)
+                && !"mailto".equalsIgnoreCase(scheme)) {
+            return;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+        } catch (Exception e) {
+            showMessage("Tidak ada aplikasi untuk membuka tautan");
+        }
     }
 
     private void dismissPopupDialog() {
