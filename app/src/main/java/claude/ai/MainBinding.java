@@ -21,8 +21,8 @@ public final class MainBinding {
     }
 
     public static MainBinding inflate(LayoutInflater inflater, ViewGroup parent, boolean attachToParent) {
-        // 0x7f030000 adalah resource ID layout (misalnya R.layout.activity_main)
-        View root = inflater.inflate(0x7f030000, parent, false);
+        // R.layout.activity_main adalah resource ID layout (misalnya R.layout.activity_main)
+        View root = inflater.inflate(R.layout.activity_main, parent, false);
         if (attachToParent && parent != null) {
             parent.addView(root);
         }
