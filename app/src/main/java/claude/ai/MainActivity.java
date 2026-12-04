@@ -31,6 +31,7 @@ public class MainActivity extends Activity {
     private static final int FULLSCREEN_UI_FLAGS = 0x1706;
     private static final float PULL_REFRESH_THRESHOLD = 200.0f;
 
+    // Domain yang diizinkan tetap berjalan di dalam WebView (termasuk alur login OAuth umum)
     private static final Set<String> ALLOWED_AUTH_HOSTS = new HashSet<>(Arrays.asList(
             "accounts.google.com",
             "accounts.youtube.com",
@@ -333,3 +334,4 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 }
+

@@ -47,3 +47,4 @@ public final class MainBinding {
         return null;
     }
 }
+
