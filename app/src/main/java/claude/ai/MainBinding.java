@@ -3,17 +3,22 @@ package claude.ai;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.LinearLayout;
 
 public final class MainBinding {
-    public final LinearLayout rootView;
+    public final View rootView;
+    public final ViewGroup container;
 
-    private MainBinding(LinearLayout rootView) {
+    private MainBinding(View rootView, ViewGroup container) {
         this.rootView = rootView;
+        this.container = container;
     }
 
-    public LinearLayout getRoot() {
+    public View getRoot() {
         return this.rootView;
+    }
+
+    public ViewGroup getContainer() {
+        return this.container;
     }
 
     public static MainBinding inflate(LayoutInflater inflater) {
@@ -21,7 +26,6 @@ public final class MainBinding {
     }
 
     public static MainBinding inflate(LayoutInflater inflater, ViewGroup parent, boolean attachToParent) {
-        // R.layout.activity_main adalah resource ID layout (misalnya R.layout.activity_main)
         View root = inflater.inflate(R.layout.activity_main, parent, false);
         if (attachToParent && parent != null) {
             parent.addView(root);
@@ -30,21 +34,18 @@ public final class MainBinding {
     }
 
     public static MainBinding bind(View rootView) {
-        return new MainBinding((LinearLayout) rootView);
+        if (rootView == null) {
+            throw new NullPointerException("rootView cannot be null");
+        }
+        ViewGroup targetContainer = (rootView instanceof ViewGroup) ? (ViewGroup) rootView : null;
+        return new MainBinding(rootView, targetContainer);
     }
 
     @SuppressWarnings("unchecked")
-    private static <T extends View> T findChildViewById(View root, int id) {
-        if (root instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) root;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                View found = group.getChildAt(i).findViewById(id);
-                if (found != null) {
-                    return (T) found;
-                }
-            }
+    public static <T extends View> T findChildViewById(View root, int id) {
+        if (root == null) {
+            return null;
         }
-        return null;
+        return (T) root.findViewById(id);
     }
 }
-

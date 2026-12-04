@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.os.Message;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
@@ -20,16 +21,18 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 
 public class MainActivity extends Activity {
 
+    private static final String TARGET_URL = "https://claude.ai";
     private static final int WEBVIEW_ID = 0x22b8;          // 8888
     private static final int CUSTOM_VIEW_ID = 0x270f;      // 9999
     private static final int FULLSCREEN_UI_FLAGS = 0x1706;
-    private static final float PULL_REFRESH_THRESHOLD = 200.0f;
+    private static final float PULL_REFRESH_THRESHOLD = 220.0f;
 
     // Domain yang diizinkan tetap berjalan di dalam WebView (termasuk alur login OAuth umum)
     private static final Set<String> ALLOWED_AUTH_HOSTS = new HashSet<>(Arrays.asList(
@@ -42,6 +45,7 @@ public class MainActivity extends Activity {
 
     private MainBinding binding;
     private Dialog popupDialog;
+    private WebView mainWebView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -53,6 +57,7 @@ public class MainActivity extends Activity {
     }
 
     private void initialize(Bundle savedInstanceState) {
+        // Tempat inisialisasi tambahan jika diperlukan
     }
 
     private void configureCookieManager(WebView webView) {
@@ -61,6 +66,56 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             cookieManager.setAcceptThirdPartyCookies(webView, true);
         }
+    }
+
+    private void applyForceDarkMode(WebView webView) {
+        WebSettings settings = webView.getSettings();
+
+        // Android 13 (API 33)+: Algorithmic Darkening
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                Method setAlgoDarkening = WebSettings.class.getMethod(
+                        "setAlgorithmicDarkeningAllowed", boolean.class);
+                setAlgoDarkening.invoke(settings, true);
+                return;
+            } catch (Exception ignored) {
+            }
+        }
+
+        // Android 10 - 12 (API 29 - 32): FORCE_DARK_ON = 2
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                Method setForceDark = WebSettings.class.getMethod("setForceDark", int.class);
+                setForceDark.invoke(settings, 2);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void injectDarkModeCssFallback(WebView webView) {
+        if (webView == null) {
+            return;
+        }
+        String darkCssJs = "(function(){" +
+                "if(document.getElementById('claude-force-dark-style'))return;" +
+                "var s=document.createElement('style');" +
+                "s.id='claude-force-dark-style';" +
+                "s.textContent=':root{color-scheme:dark !important;}';" +
+                "(document.head||document.documentElement).appendChild(s);" +
+                "})();";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            webView.evaluateJavascript(darkCssJs, null);
+        } else {
+            webView.loadUrl("javascript:" + darkCssJs);
+        }
+    }
+
+    private boolean isSameOrSubHost(String targetHost, String referenceHost) {
+        if (targetHost == null || referenceHost == null) {
+            return false;
+        }
+        return targetHost.equalsIgnoreCase(referenceHost)
+                || targetHost.toLowerCase().endsWith("." + referenceHost.toLowerCase());
     }
 
     private boolean isAllowedInWebView(String targetUrl, String primaryHost) {
@@ -78,46 +133,58 @@ public class MainActivity extends Activity {
             return false;
         }
 
-        if (primaryHost != null && (targetHost.equals(primaryHost) || targetHost.endsWith("." + primaryHost))) {
+        if (isSameOrSubHost(targetHost, primaryHost)) {
             return true;
         }
 
         for (String authHost : ALLOWED_AUTH_HOSTS) {
-            if (targetHost.equals(authHost) || targetHost.endsWith("." + authHost)) {
+            if (isSameOrSubHost(targetHost, authHost)) {
                 return true;
             }
         }
         return false;
     }
 
-    private void initializeLogic() {
-        final String url = "https://claude.ai";
-        final String host = Uri.parse(url).getHost();
-
-        final ViewGroup decorView = (ViewGroup) getWindow().getDecorView();
-
-        final WebView webView = new WebView(this);
-        webView.setId(WEBVIEW_ID);
-        setContentView(webView);
-
-        configureCookieManager(webView);
-
+    private void configureWebSettings(WebView webView) {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
         settings.setSupportMultipleWindows(true);
         settings.setSupportZoom(true);
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        applyForceDarkMode(webView);
+    }
 
-        webView.setWebViewClient(new WebViewClient() {
+    private void initializeLogic() {
+        final String host = Uri.parse(TARGET_URL).getHost();
+        final ViewGroup decorView = (ViewGroup) getWindow().getDecorView();
+
+        mainWebView = new WebView(this);
+        mainWebView.setId(WEBVIEW_ID);
+        mainWebView.setBackgroundColor(0xFF121212);
+
+        ViewGroup targetContainer = binding.getContainer();
+        targetContainer.removeAllViews();
+        targetContainer.addView(mainWebView, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        configureCookieManager(mainWebView);
+        configureWebSettings(mainWebView);
+
+        mainWebView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String targetUrl) {
                 if (isAllowedInWebView(targetUrl, host)) {
                     return false;
                 }
-                // Buka tautan di luar domain yang diizinkan ke aplikasi/browser eksternal jika valid
+                // Buka tautan eksternal di luar domain yang diizinkan ke aplikasi/browser luar
                 try {
                     Uri uri = Uri.parse(targetUrl);
                     String scheme = uri.getScheme();
@@ -133,25 +200,21 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String finishedUrl) {
                 super.onPageFinished(view, finishedUrl);
+                injectDarkModeCssFallback(view);
                 CookieManager.getInstance().flush();
             }
         });
 
-        webView.setWebChromeClient(new WebChromeClient() {
+        mainWebView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
                 WebView popupWebView = new WebView(MainActivity.this);
                 configureCookieManager(popupWebView);
-
-                WebSettings popupSettings = popupWebView.getSettings();
-                popupSettings.setJavaScriptEnabled(true);
-                popupSettings.setJavaScriptCanOpenWindowsAutomatically(true);
-                popupSettings.setDomStorageEnabled(true);
-                popupSettings.setSupportMultipleWindows(true);
+                configureWebSettings(popupWebView);
 
                 dismissPopupDialog();
 
-                popupDialog = new Dialog(MainActivity.this, android.R.style.Theme_DeviceDefault_Light_NoActionBar_Fullscreen);
+                popupDialog = new Dialog(MainActivity.this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen);
                 popupDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
                 popupDialog.setContentView(popupWebView);
 
@@ -166,19 +229,26 @@ public class MainActivity extends Activity {
                 popupWebView.setWebViewClient(new WebViewClient() {
                     @Override
                     public boolean shouldOverrideUrlLoading(WebView pView, String popupUrl) {
-                        if (isAllowedInWebView(popupUrl, host)) {
-                            return false;
-                        }
-                        // Jika sudah kembali ke domain utama setelah OAuth, arahkan WebView utama dan tutup popup
                         if (popupUrl != null && host != null) {
                             String pHost = Uri.parse(popupUrl).getHost();
-                            if (pHost != null && (pHost.equals(host) || pHost.endsWith("." + host))) {
-                                webView.loadUrl(popupUrl);
+                            // Jika sudah kembali ke domain utama setelah OAuth, arahkan WebView utama dan tutup popup
+                            if (isSameOrSubHost(pHost, host)) {
+                                mainWebView.loadUrl(popupUrl);
                                 dismissPopupDialog();
                                 return true;
                             }
                         }
-                        return false;
+                        if (isAllowedInWebView(popupUrl, host)) {
+                            return false;
+                        }
+                        return true;
+                    }
+
+                    @Override
+                    public void onPageFinished(WebView pView, String finishedUrl) {
+                        super.onPageFinished(pView, finishedUrl);
+                        injectDarkModeCssFallback(pView);
+                        CookieManager.getInstance().flush();
                     }
                 });
 
@@ -196,9 +266,11 @@ public class MainActivity extends Activity {
 
                 popupDialog.show();
 
-                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
-                transport.setWebView(popupWebView);
-                resultMsg.sendToTarget();
+                if (resultMsg != null && resultMsg.obj instanceof WebView.WebViewTransport) {
+                    WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                    transport.setWebView(popupWebView);
+                    resultMsg.sendToTarget();
+                }
                 return true;
             }
 
@@ -220,7 +292,7 @@ public class MainActivity extends Activity {
                 decorView.setSystemUiVisibility(FULLSCREEN_UI_FLAGS);
 
                 String js = "(function(){var e=document.fullscreenElement||document.webkitFullscreenElement,v=e&&e.tagName=='VIDEO'?e:(e||document).querySelector('video');return(v?v.videoHeight>=v.videoWidth:e&&e.clientHeight>=e.clientWidth)?1:6})()";
-                webView.evaluateJavascript(js, new ValueCallback<String>() {
+                mainWebView.evaluateJavascript(js, new ValueCallback<String>() {
                     @Override
                     public void onReceiveValue(String value) {
                         int orientation = "1".equals(value)
@@ -246,8 +318,10 @@ public class MainActivity extends Activity {
             }
         });
 
+        final int touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         final float[] startY = new float[]{-1.0f};
-        webView.setOnTouchListener(new View.OnTouchListener() {
+
+        mainWebView.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
                 int action = event.getActionMasked();
@@ -263,8 +337,8 @@ public class MainActivity extends Activity {
                 } else if (action == MotionEvent.ACTION_UP) {
                     if (startY[0] >= 0f && v.getScrollY() == 0) {
                         float deltaY = event.getY() - startY[0];
-                        if (deltaY > PULL_REFRESH_THRESHOLD) {
-                            webView.reload();
+                        if (deltaY > (PULL_REFRESH_THRESHOLD + touchSlop)) {
+                            mainWebView.reload();
                         }
                     }
                     startY[0] = -1.0f;
@@ -273,7 +347,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        webView.loadUrl(url);
+        mainWebView.loadUrl(TARGET_URL);
     }
 
     private void dismissPopupDialog() {
@@ -294,7 +368,6 @@ public class MainActivity extends Activity {
 
         ViewGroup decorView = (ViewGroup) getWindow().getDecorView();
         View customView = decorView.findViewById(CUSTOM_VIEW_ID);
-        WebView webView = findViewById(WEBVIEW_ID);
 
         if (customView != null) {
             decorView.removeView(customView);
@@ -307,8 +380,8 @@ public class MainActivity extends Activity {
             return;
         }
 
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
+        if (mainWebView != null && mainWebView.canGoBack()) {
+            mainWebView.goBack();
             return;
         }
 
@@ -320,16 +393,16 @@ public class MainActivity extends Activity {
         dismissPopupDialog();
         CookieManager.getInstance().flush();
 
-        WebView webView = findViewById(WEBVIEW_ID);
-        if (webView != null) {
-            ViewGroup parent = (ViewGroup) webView.getParent();
+        if (mainWebView != null) {
+            ViewGroup parent = (ViewGroup) mainWebView.getParent();
             if (parent != null) {
-                parent.removeView(webView);
+                parent.removeView(mainWebView);
             }
-            webView.stopLoading();
-            webView.setWebChromeClient(null);
-            webView.setWebViewClient(null);
-            webView.destroy();
+            mainWebView.stopLoading();
+            mainWebView.setWebChromeClient(null);
+            mainWebView.setWebViewClient(null);
+            mainWebView.destroy();
+            mainWebView = null;
         }
         super.onDestroy();
     }
