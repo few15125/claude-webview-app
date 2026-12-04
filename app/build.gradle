@@ -10,13 +10,30 @@ android {
         applicationId "claude.ai"
         minSdk 21
         targetSdk 34
-        versionCode 1
+        versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1") as Integer)
         versionName "1.0"
+    }
+
+    // Kunci tanda tangan dibaca dari environment, tidak pernah disimpan di repo
+    def keystorePath = System.getenv("KEYSTORE_PATH")
+
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile file(keystorePath)
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            if (keystorePath) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 
