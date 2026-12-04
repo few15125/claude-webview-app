@@ -236,7 +236,7 @@ public class MainActivity extends Activity {
                 View customView = decorView.findViewById(CUSTOM_VIEW_ID);
                 if (customView != null) {
                     decorView.removeView(customView);
-                    CustomViewCallback callback = (CustomViewCallback) customView.getTag();
+                    CustomViewCallback callback = (WebChromeClient.CustomViewCallback) customView.getTag();
                     if (callback != null) {
                         callback.onCustomViewHidden();
                     }
@@ -298,7 +298,7 @@ public class MainActivity extends Activity {
 
         if (customView != null) {
             decorView.removeView(customView);
-            CustomViewCallback callback = (CustomViewCallback) customView.getTag();
+            WebChromeClient.CustomViewCallback callback = (WebChromeClient.CustomViewCallback) customView.getTag();
             if (callback != null) {
                 callback.onCustomViewHidden();
             }
